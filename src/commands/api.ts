@@ -8,6 +8,7 @@ import {
 } from "../catalog/blueprints.ts";
 import {
   AGENTROUTER_DIR,
+  cacheDiscountFor,
   computeCacheHitRate,
   getCacheConfig,
   getSessionCacheStats,
@@ -102,6 +103,7 @@ export interface CacheStatsModelRow {
   cacheRead: number;
   cacheWrite: number;
   hitRate: number;
+  savedUsd: number | null;
 }
 
 export interface CacheStatsReport {
@@ -109,6 +111,7 @@ export interface CacheStatsReport {
   session: SessionCacheStats;
   sessionHitRate: number;
   sessionReqHitRate: number;
+  sessionSavedUsd: number;
   month: string;
   sinceDate: string;
   localFiles: number;
@@ -117,6 +120,8 @@ export interface CacheStatsReport {
   monthlyCacheRead: number;
   monthlyCacheWrite: number;
   monthlyHitRate: number;
+  monthlyUncachedUsd: number;
+  monthlySavedUsd: number;
   monthlyRows: CacheStatsModelRow[];
 }
 
@@ -582,11 +587,44 @@ export async function buildUsageReport(
   };
 }
 
+export function estimateSavedUsd(
+  model: string,
+  cacheReadTokens: number,
+  prices: ReadonlyMap<string, PricingEntry>,
+): { uncachedUsd: number; savedUsd: number } | null {
+  const price = prices.get(model);
+  if (!price) return null;
+  const uncachedUsd = (cacheReadTokens / 1_000_000) * price.inputPerMillion;
+  return {
+    uncachedUsd,
+    savedUsd: uncachedUsd * cacheDiscountFor(model),
+  };
+}
+
+export function estimateSessionSavingsUsd(stats: SessionCacheStats = getSessionCacheStats()): number {
+  const cached = readPricingCache();
+  const prices = new Map(Object.entries(cached?.prices ?? {}));
+  let total = 0;
+  for (const [model, entry] of Object.entries(stats.byModel)) {
+    const est = estimateSavedUsd(model, entry.cacheReadTokens, prices);
+    if (est) total += est.savedUsd;
+  }
+  return total;
+}
+
 export function buildCacheStatsReport(modelIds?: ReadonlySet<string>, now = new Date()): CacheStatsReport {
   const config = getCacheConfig();
   const session = getSessionCacheStats();
   const sessionHitRate = computeCacheHitRate(session.cacheReadTokens, session.inputTokens);
   const sessionReqHitRate = session.requests > 0 ? (session.hits / session.requests) * 100 : 0;
+
+  const cachedPricing = readPricingCache();
+  const prices = new Map(Object.entries(cachedPricing?.prices ?? {}));
+  let sessionSavedUsd = 0;
+  for (const [model, entry] of Object.entries(session.byModel)) {
+    const est = estimateSavedUsd(model, entry.cacheReadTokens, prices);
+    if (est) sessionSavedUsd += est.savedUsd;
+  }
 
   const sinceMs = monthStartMs(now);
   const scan = scanSessions(sinceMs, undefined, modelIds);
@@ -594,18 +632,26 @@ export function buildCacheStatsReport(modelIds?: ReadonlySet<string>, now = new 
   let monthlyInput = 0;
   let monthlyCacheRead = 0;
   let monthlyCacheWrite = 0;
+  let monthlyUncachedUsd = 0;
+  let monthlySavedUsd = 0;
   const monthlyRows: CacheStatsModelRow[] = [];
 
   for (const [model, usage] of scan.byModel.entries()) {
     monthlyInput += usage.input;
     monthlyCacheRead += usage.cacheRead;
     monthlyCacheWrite += usage.cacheWrite;
+    const est = estimateSavedUsd(model, usage.cacheRead, prices);
+    if (est) {
+      monthlyUncachedUsd += est.uncachedUsd;
+      monthlySavedUsd += est.savedUsd;
+    }
     monthlyRows.push({
       model,
       input: usage.input,
       cacheRead: usage.cacheRead,
       cacheWrite: usage.cacheWrite,
       hitRate: computeCacheHitRate(usage.cacheRead, usage.input),
+      savedUsd: est ? est.savedUsd : null,
     });
   }
 
@@ -616,6 +662,7 @@ export function buildCacheStatsReport(modelIds?: ReadonlySet<string>, now = new 
     session,
     sessionHitRate,
     sessionReqHitRate,
+    sessionSavedUsd,
     month: monthLabel(now),
     sinceDate: isoDate(new Date(sinceMs)),
     localFiles: scan.files,
@@ -624,6 +671,8 @@ export function buildCacheStatsReport(modelIds?: ReadonlySet<string>, now = new 
     monthlyCacheRead,
     monthlyCacheWrite,
     monthlyHitRate: computeCacheHitRate(monthlyCacheRead, monthlyInput),
+    monthlyUncachedUsd,
+    monthlySavedUsd,
     monthlyRows,
   };
 }

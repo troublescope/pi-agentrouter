@@ -7,14 +7,17 @@ import {
   getCacheConfig,
   getSessionCacheStats,
   isCacheMode,
+  resetSessionCacheStats,
   setCacheConfig,
 } from "../framing/cache.ts";
 import {
   buildCacheStatsReport,
   buildStatusReport,
   buildUsageReport,
+  estimateSessionSavingsUsd,
   pct,
   readApiKey,
+  usd,
 } from "./api.ts";
 import {
   renderCacheStatsText,
@@ -33,7 +36,8 @@ const AGENTROUTER_SUBCOMMANDS: AutocompleteItem[] = [
   { value: "status", label: "status", description: "Live per-model quota, pricing, and endpoint" },
   { value: "usage", label: "usage", description: "Monthly billing total and per-model cost from local sessions" },
   { value: "cache", label: "cache", description: "Configure prompt cache or view cache statistics" },
-  { value: "cache stats", label: "cache stats", description: "Show session & monthly cache hit rate and token breakdown" },
+  { value: "cache stats", label: "cache stats", description: "Show session & monthly cache hit rate and USD savings" },
+  { value: "cache reset", label: "cache reset", description: "Reset live session cache statistics" },
   { value: "cache on", label: "cache on", description: "Enable prompt caching" },
   { value: "cache off", label: "cache off", description: "Disable prompt caching and strip cache markers" },
   { value: "cache simple", label: "cache simple", description: "Enable simple cache (safe default)" },
@@ -58,25 +62,27 @@ async function showCacheMenu(ctx: ExtensionCommandContext): Promise<CacheAction 
   const cfg = getCacheConfig();
   const stats = getSessionCacheStats();
   const hitRate = computeCacheHitRate(stats.cacheReadTokens, stats.inputTokens);
+  const savedUsd = estimateSessionSavingsUsd(stats);
   const rows: MenuRow<CacheAction>[] = [
     {
       key: "stats",
       label: "Statistics",
-      note: `Show session (${stats.hits}/${stats.requests} hits, ${pct(hitRate)}) & monthly cache stats`,
+      note: `Session ${pct(hitRate)} (${stats.hits}/${stats.requests} hits, saved ${usd(savedUsd)}) & monthly breakdown`,
     },
     {
       key: "toggle",
       label: cfg.enabled ? "Turn Off" : "Turn On",
       note: cfg.enabled ? "Disable prompt caching and strip cache markers" : "Enable prompt caching",
     },
-    { key: "simple", label: "Simple", note: "Safe default: completions/Anthropic cached, Responses stateless" },
+    { key: "simple", label: "Simple", note: "Safe default for stateless Responses; completions/Anthropic cached" },
     { key: "medium", label: "Medium", note: "Balanced: prompt_cache_key + in_memory across all APIs" },
-    { key: "hard", label: "Hard", note: "Aggressive: 24h retention + Anthropic prefix pinning" },
+    { key: "hard", label: "Hard", note: "Aggressive: 24h retention + tools/system/multi-turn pinning" },
+    { key: "reset", label: "Reset Stats", note: "Clear live session cache counters" },
   ];
   return showChoiceMenu(
     ctx,
     "pi-agentrouter · Cache",
-    `Current: ${formatCacheSummary(cfg)} · Session token hit: ${pct(hitRate)}`,
+    `Current: ${formatCacheSummary(cfg)} · Session hit: ${pct(hitRate)} · Saved: ${usd(savedUsd)}`,
     rows,
   );
 }
@@ -133,6 +139,12 @@ export function registerAgentRouterCommands(pi: ExtensionAPI): void {
             await runCacheStats();
             return;
           }
+          if (action === "reset") {
+            resetSessionCacheStats();
+            if (ctx.hasUI) ctx.ui.setStatus?.("agentrouter-cache", undefined);
+            ctx.ui.notify("[agentrouter] Session cache statistics reset.", "info");
+            return;
+          }
           const updated = action === "toggle"
             ? setCacheConfig({ enabled: !getCacheConfig().enabled })
             : setCacheConfig({ enabled: true, mode: action });
@@ -146,13 +158,17 @@ export function registerAgentRouterCommands(pi: ExtensionAPI): void {
             return;
           }
           ctx.ui.notify(
-            `[agentrouter] Cache: ${formatCacheSummary()}. Use: /agentrouter cache stats | on | off | simple | medium | hard`,
+            `[agentrouter] Cache: ${formatCacheSummary()}. Use: /agentrouter cache stats | reset | on | off | simple | medium | hard`,
             "info",
           );
           return;
         }
         if (arg === "stats" || arg === "stat") {
           await runCacheStats();
+          return;
+        }
+        if (arg === "reset") {
+          await applyAction("reset");
           return;
         }
         if (arg === "status") {

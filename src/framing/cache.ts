@@ -30,8 +30,9 @@ export interface SessionCacheStats {
   byModel: Record<string, ModelCacheStats>;
 }
 
-const DEFAULT_CACHE_CONFIG: CacheConfig = { enabled: true, mode: "simple" };
+const DEFAULT_CACHE_CONFIG: CacheConfig = { enabled: true, mode: "hard" };
 let currentCacheConfig: CacheConfig | null = null;
+let cacheEpoch = 0;
 
 function emptyStats(): SessionCacheStats {
   return {
@@ -48,6 +49,27 @@ let sessionStats: SessionCacheStats = emptyStats();
 
 export function isCacheMode(value: unknown): value is CacheMode {
   return value === "simple" || value === "medium" || value === "hard";
+}
+
+export function getCacheEpoch(): number {
+  return cacheEpoch;
+}
+
+export function bumpCacheEpoch(): number {
+  cacheEpoch += 1;
+  return cacheEpoch;
+}
+
+export function resetCacheEpoch(): void {
+  cacheEpoch = 0;
+}
+
+export function cacheDiscountFor(model: string): number {
+  const id = model.toLowerCase();
+  if (id.startsWith("gpt-") || id.startsWith("claude-") || id.startsWith("deepseek-")) {
+    return 0.9;
+  }
+  return 0.75;
 }
 
 export function readCacheConfig(): CacheConfig {
@@ -99,7 +121,13 @@ export function formatCacheSummary(config: CacheConfig = getCacheConfig()): stri
  */
 export function recordCacheUsage(
   model: string,
-  usage: { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown },
+  usage: {
+    input?: unknown;
+    cacheRead?: unknown;
+    cacheWrite?: unknown;
+    cache_read_input_tokens?: unknown;
+    cache_creation_input_tokens?: unknown;
+  },
 ): void {
   const input = typeof usage.input === "number" && Number.isFinite(usage.input) ? usage.input : 0;
   const cacheRead =
@@ -157,6 +185,15 @@ export function computeCacheHitRate(cacheReadTokens: number, inputTokens: number
   return total > 0 ? (cacheReadTokens / total) * 100 : 0;
 }
 
+function systemPrefixOf(payload: Record<string, unknown>): string {
+  const raw = payload.instructions ?? payload.system;
+  if (typeof raw === "string") return raw.slice(0, 120);
+  if (Array.isArray(raw) && isRecord(raw[0]) && typeof raw[0].text === "string") {
+    return raw[0].text.slice(0, 120);
+  }
+  return "";
+}
+
 function deriveCacheKey(payload: Record<string, unknown>): string {
   const model = typeof payload.model === "string" ? payload.model : "agentrouter";
   const list = Array.isArray(payload.messages)
@@ -164,13 +201,24 @@ function deriveCacheKey(payload: Record<string, unknown>): string {
     : Array.isArray(payload.input)
       ? payload.input
       : [];
-  const anchor = firstUserAnchor(list);
+  const seed = `${systemPrefixOf(payload)}|${firstUserAnchor(list)}`;
   let hash = 2166136261;
-  for (let i = 0; i < anchor.length; i++) {
-    hash ^= anchor.charCodeAt(i);
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return `ar-${model}-${(hash >>> 0).toString(36)}`;
+  const suffix = cacheEpoch > 0 ? `-e${cacheEpoch}` : "";
+  return `ar-${model}-${(hash >>> 0).toString(36)}${suffix}`;
+}
+
+function stripAnthropicMessageCacheControl(payload: Record<string, unknown>): void {
+  if (!Array.isArray(payload.messages)) return;
+  for (const msg of payload.messages) {
+    if (!isRecord(msg) || !Array.isArray(msg.content)) continue;
+    for (const block of msg.content) {
+      if (isRecord(block)) delete block.cache_control;
+    }
+  }
 }
 
 function stripAnthropicCacheControl(payload: Record<string, unknown>): void {
@@ -179,14 +227,12 @@ function stripAnthropicCacheControl(payload: Record<string, unknown>): void {
       if (isRecord(block)) delete block.cache_control;
     }
   }
-  if (Array.isArray(payload.messages)) {
-    for (const msg of payload.messages) {
-      if (!isRecord(msg) || !Array.isArray(msg.content)) continue;
-      for (const block of msg.content) {
-        if (isRecord(block)) delete block.cache_control;
-      }
+  if (Array.isArray(payload.tools)) {
+    for (const tool of payload.tools) {
+      if (isRecord(tool)) delete tool.cache_control;
     }
   }
+  stripAnthropicMessageCacheControl(payload);
 }
 
 function pinLastBlockCacheControl(blocks: unknown[]): void {
@@ -203,6 +249,31 @@ function pinAnthropicContent(value: unknown, wrapString: boolean): unknown {
     return [{ type: "text", text: value, cache_control: { type: "ephemeral" } }];
   }
   return value;
+}
+
+function applyAnthropicCachePolicy(payload: Record<string, unknown>, mode: CacheMode): void {
+  const isHard = mode === "hard";
+  // Strip stale message-level breakpoints first so total stays within Anthropic's 4-breakpoint cap.
+  stripAnthropicMessageCacheControl(payload);
+
+  if (payload.system !== undefined) {
+    payload.system = pinAnthropicContent(payload.system, isHard);
+  }
+  if (Array.isArray(payload.tools) && payload.tools.length > 0) {
+    pinLastBlockCacheControl(payload.tools);
+  }
+  if (!isHard || !Array.isArray(payload.messages) || payload.messages.length === 0) {
+    return;
+  }
+
+  const targets = payload.messages.length >= 2
+    ? [payload.messages.at(-2), payload.messages.at(-1)]
+    : [payload.messages.at(-1)];
+  for (const msg of targets) {
+    if (isRecord(msg) && msg.content !== undefined) {
+      msg.content = pinAnthropicContent(msg.content, true);
+    }
+  }
 }
 
 export function applyCachePolicy(
@@ -227,20 +298,12 @@ export function applyCachePolicy(
     return;
   }
 
-  // Medium & Hard modes enable prompt caching across all APIs.
   if (api === "anthropic-messages") {
-    const isHard = config.mode === "hard";
-    if (payload.system !== undefined) {
-      payload.system = pinAnthropicContent(payload.system, isHard);
-    }
-    const last = Array.isArray(payload.messages) ? payload.messages.at(-1) : undefined;
-    if (isHard && isRecord(last)) {
-      last.content = pinAnthropicContent(last.content, true);
-    }
+    applyAnthropicCachePolicy(payload, config.mode);
     return;
   }
 
-  if (typeof payload.prompt_cache_key !== "string" || !payload.prompt_cache_key) {
+  if (typeof payload.prompt_cache_key !== "string" || !payload.prompt_cache_key || cacheEpoch > 0) {
     payload.prompt_cache_key = deriveCacheKey(payload);
   }
   if (config.mode === "hard") {

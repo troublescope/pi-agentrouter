@@ -57,15 +57,16 @@ Models are discovered dynamically from `GET /v1/models`. Default snapshot models
 | `/agentrouter status` | View live per-model quota, pricing, and cache status |
 | `/agentrouter usage` | Inspect monthly billing total and per-model token usage |
 | `/agentrouter cache` | Toggle prompt cache `on`/`off`, switch cache mode, or view statistics |
-| `/agentrouter cache stats` | Show session & monthly cache hit rate and token breakdown |
+| `/agentrouter cache stats` | Show session & monthly cache hit rate, visual bars, and USD savings |
+| `/agentrouter cache reset` | Reset live session cache statistics |
 
 ### Cache Modes
 
 | Mode | Behavior |
 | :--- | :--- |
-| `simple` | **Default.** Keeps `openai-responses` stateless while preserving completions and Anthropic caching. |
+| `hard` | **Default.** Aggressive `24h` retention, deterministic `prompt_cache_key`, sticky headers + Azure failover rotation, and Anthropic `system`/`tools`/multi-turn `cache_control` pinning. |
 | `medium` | Enables `prompt_cache_key` (`in_memory`) and session affinity headers across all APIs. |
-| `hard` | Enables `24h` retention and Anthropic prefix `cache_control` pinning. |
+| `simple` | Keeps `openai-responses` stateless while preserving completions and Anthropic caching. |
 | `off` | Strips all cache keys, retention settings, `cache_control` blocks, and session headers. |
 
 ## Development

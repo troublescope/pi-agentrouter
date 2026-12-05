@@ -420,7 +420,13 @@ export async function showUsagePanel(ctx: ExtensionCommandContext, report: Usage
  * Cache statistics rendering
  * ------------------------------------------------------------------ */
 
-const CACHE_HEADERS = ["MODEL", "INPUT", "CACHE READ", "CACHE WRITE", "HIT RATE"] as const;
+const CACHE_HEADERS = ["MODEL", "INPUT", "CACHE READ", "CACHE WRITE", "HIT RATE", "SAVED"] as const;
+
+export function renderBar(percent: number, width = 12): string {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const filled = Math.round((clamped / 100) * width);
+  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, width - filled))}`;
+}
 
 function cacheColumnWidths(rows: CacheStatsModelRow[]): number[] {
   const cells = (row: CacheStatsModelRow) => [
@@ -429,6 +435,7 @@ function cacheColumnWidths(rows: CacheStatsModelRow[]): number[] {
     tokens(row.cacheRead),
     tokens(row.cacheWrite),
     pct(row.hitRate),
+    row.savedUsd !== null ? usd(row.savedUsd) : "?",
   ];
   return CACHE_HEADERS.map((header, i) =>
     Math.max(header.length, ...rows.map((row) => cells(row)[i].length)),
@@ -441,12 +448,15 @@ export function renderCacheStatsText(report: CacheStatsReport): string {
     "AgentRouter · Cache Statistics",
     `Policy: ${config.enabled ? "ON" : "OFF"} (${config.mode})`,
     "",
-    `Session: ${session.requests} req(s), ${session.hits} hit(s) (${pct(report.sessionReqHitRate)})`
+    `Session: [${renderBar(report.sessionHitRate)}] ${pct(report.sessionHitRate)} token hit`
+      + ` (${session.hits}/${session.requests} reqs, ${pct(report.sessionReqHitRate)})`
       + ` | read ${tokens(session.cacheReadTokens)}, write ${tokens(session.cacheWriteTokens)},`
-      + ` input ${tokens(session.inputTokens)} | token hit rate ${pct(report.sessionHitRate)}`,
-    `Monthly (${report.month}): ${report.localFiles} file(s), ${report.localRecords} record(s)`
+      + ` input ${tokens(session.inputTokens)} | est. saved ${usd(report.sessionSavedUsd)}`,
+    `Monthly (${report.month}): [${renderBar(report.monthlyHitRate)}] ${pct(report.monthlyHitRate)} token hit`
+      + ` (${report.localFiles} file(s), ${report.localRecords} record(s))`
       + ` | read ${tokens(report.monthlyCacheRead)}, write ${tokens(report.monthlyCacheWrite)},`
-      + ` input ${tokens(report.monthlyInput)} | token hit rate ${pct(report.monthlyHitRate)}`,
+      + ` input ${tokens(report.monthlyInput)} | est. saved ${usd(report.monthlySavedUsd)}`
+      + ` (of ${usd(report.monthlyUncachedUsd)} uncached)`,
   ];
 
   if (report.monthlyRows.length > 0) {
@@ -461,6 +471,7 @@ export function renderCacheStatsText(report: CacheStatsReport): string {
           tokens(row.cacheRead).padEnd(widths[2]!),
           tokens(row.cacheWrite).padEnd(widths[3]!),
           pct(row.hitRate).padEnd(widths[4]!),
+          (row.savedUsd !== null ? usd(row.savedUsd) : "?").padEnd(widths[5]!),
         ].join("  "),
       );
     }
@@ -478,11 +489,13 @@ export function renderCacheStatsBody(
 ): string[] {
   const paint: StatusPainter = (token, text) => theme.fg(token as never, text);
   const { config, session } = report;
-  const column = "Monthly cache".length;
+  const column = "Local sessions".length;
+  const sessionRateColor = report.sessionHitRate >= 70 ? "success" : report.sessionHitRate > 0 ? "warning" : "muted";
+  const monthlyRateColor = report.monthlyHitRate >= 70 ? "success" : report.monthlyHitRate > 0 ? "warning" : "muted";
 
   const lines: string[] = [
     theme.fg("accent", theme.bold("AgentRouter · Cache Statistics")),
-    theme.fg("muted", "Prompt cache policy, live session hits, and monthly breakdown."),
+    theme.fg("muted", "Prompt cache policy, live session hits, and estimated USD savings."),
     "",
     statusRow(
       "Policy",
@@ -494,27 +507,38 @@ export function renderCacheStatsBody(
     ),
     statusRow(
       "Session hits",
-      session.requests > 0 ? pct(report.sessionReqHitRate) : "0.0%",
+      `${renderBar(report.sessionHitRate)} ${pct(report.sessionHitRate)}`,
       [
         `${session.hits}/${session.requests} reqs`,
         `read ${tokens(session.cacheReadTokens)}`,
         `write ${tokens(session.cacheWriteTokens)}`,
-        `token hit ${pct(report.sessionHitRate)}`,
+        `saved ${usd(report.sessionSavedUsd)}`,
       ],
       paint,
-      session.hits > 0 ? "success" : "muted",
+      sessionRateColor,
       column,
     ),
     statusRow(
       "Monthly cache",
-      pct(report.monthlyHitRate),
+      `${renderBar(report.monthlyHitRate)} ${pct(report.monthlyHitRate)}`,
       [
         `read ${tokens(report.monthlyCacheRead)}`,
         `write ${tokens(report.monthlyCacheWrite)}`,
         `input ${tokens(report.monthlyInput)}`,
       ],
       paint,
-      report.monthlyCacheRead > 0 ? "success" : "muted",
+      monthlyRateColor,
+      column,
+    ),
+    statusRow(
+      "Est. saved",
+      usd(report.monthlySavedUsd),
+      [
+        `of ${usd(report.monthlyUncachedUsd)} uncached`,
+        "90% GPT/Claude/DeepSeek · 75% Gemini/GLM",
+      ],
+      paint,
+      report.monthlySavedUsd > 0 ? "success" : "muted",
       column,
     ),
     statusRow(
@@ -534,7 +558,7 @@ export function renderCacheStatsBody(
     const widths = cacheColumnWidths(report.monthlyRows);
     lines.push(theme.fg("muted", theme.bold(CACHE_HEADERS.map((h, i) => h.padEnd(widths[i]!)).join("  "))));
     for (const row of report.monthlyRows) {
-      const rateColor = row.hitRate >= 50 ? "success" : row.hitRate > 0 ? "warning" : "muted";
+      const rateColor = row.hitRate >= 70 ? "success" : row.hitRate > 0 ? "warning" : "muted";
       lines.push(
         [
           theme.fg("accent", row.model.padEnd(widths[0]!)),
@@ -542,6 +566,7 @@ export function renderCacheStatsBody(
           theme.fg("dim", tokens(row.cacheRead).padStart(widths[2]!)),
           theme.fg("dim", tokens(row.cacheWrite).padStart(widths[3]!)),
           theme.fg(rateColor, pct(row.hitRate).padStart(widths[4]!)),
+          theme.fg(row.savedUsd !== null ? "success" : "muted", (row.savedUsd !== null ? usd(row.savedUsd) : "?").padStart(widths[5]!)),
         ].join("  "),
       );
     }
@@ -570,7 +595,7 @@ export type MenuKey = "up" | "down" | "home" | "end" | "enter" | "escape";
 export type KeyAdapter = { matches(data: string, key: MenuKey): boolean } & Record<MenuKey, MenuKey>;
 
 export type MenuAction = "status" | "usage" | "cache";
-export type CacheAction = "stats" | "toggle" | CacheMode;
+export type CacheAction = "stats" | "reset" | "toggle" | CacheMode;
 export type MenuRow<K extends string = MenuAction> = { key: K; label: string; note: string };
 
 const MENU_TITLE = "pi-agentrouter · Menu";
