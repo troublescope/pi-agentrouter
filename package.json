@@ -13,21 +13,20 @@
     "llm-router"
   ],
   "files": [
-    "index.ts",
-    "agentrouter-commands.ts",
+    "src",
     "README.md"
   ],
   "pi": {
     "extensions": [
-      "./index.ts"
+      "./src/index.ts"
     ]
   },
   "imports": {
-    "#extension": "./index.ts"
+    "#extension": "./src/index.ts"
   },
   "scripts": {
-    "dev": "pi -e ./index.ts",
-    "test": "node ./check-framing.ts"
+    "dev": "pi -e ./src/index.ts",
+    "test": "node ./test/framing.test.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

@@ -1,8 +1,28 @@
-/** Self-check against the actual extension hooks. Run: bun ./check-framing.ts */
+/** Self-check against the actual extension hooks. Run: npm test */
 import assert from "node:assert/strict";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import register, { MODEL_BLUEPRINTS, blueprintFor, getCacheConfig, setCacheConfig } from "./index.ts";
-import { AGENTROUTER_PROBE_TARGETS, AgentRouterMenu, borderPainter, boxFrame, packPairs, renderStatusBody, renderUsageBody, statusRow, visibleWidth } from "./agentrouter-commands.ts";
+import register, {
+  MODEL_BLUEPRINTS,
+  blueprintFor,
+  getCacheConfig,
+  getSessionCacheStats,
+  resetSessionCacheStats,
+  setCacheConfig,
+} from "../src/index.ts";
+import { AGENTROUTER_PROBE_TARGETS } from "../src/catalog/blueprints.ts";
+import { buildCacheStatsReport } from "../src/commands/api.ts";
+import {
+  AgentRouterMenu,
+  borderPainter,
+  boxFrame,
+  packPairs,
+  renderCacheStatsBody,
+  renderCacheStatsText,
+  renderStatusBody,
+  renderUsageBody,
+  statusRow,
+  visibleWidth,
+} from "../src/commands/ui.ts";
 
 // Loose wire payloads intentionally include missing/null fields from real requests.
 type Wire = Record<string, any>;
@@ -34,7 +54,7 @@ for (const [name, options] of commands) {
 // Subcommand completions must cover exactly the accepted arguments.
 assert.deepEqual(
   (commands.get("agentrouter")!.getArgumentCompletions!("") ?? []).map((i) => i.value),
-  ["status", "usage", "cache", "cache on", "cache off", "cache simple", "cache medium", "cache hard"]
+  ["status", "usage", "cache", "cache stats", "cache on", "cache off", "cache simple", "cache medium", "cache hard"]
 );
 // Dispatch check: bad input is rejected locally, without touching the network.
 const notices: string[] = [];
@@ -660,4 +680,76 @@ assert.equal(
   "prose translated, fenced code verbatim, layout preserved",
 );
 
-console.log("ok: model registration, framing, Responses items, redaction, translation, and legacy protocols");
+// CACHE_STATS: verify session cache statistics tracking via message_end and rendering.
+{
+  resetSessionCacheStats();
+  hooks.get("message_end")!(
+    {
+      message: {
+        role: "assistant",
+        provider: "agentrouter",
+        model: "deepseek-v4.1-flash",
+        stopReason: "stop",
+        usage: { input: 200, output: 50, cacheRead: 800, cacheWrite: 100 },
+      },
+    },
+    ctx,
+  );
+  hooks.get("message_end")!(
+    {
+      message: {
+        role: "assistant",
+        provider: "agentrouter",
+        model: "gpt-6.2-sol",
+        stopReason: "stop",
+        usage: { input: 500, output: 40, cacheRead: 0, cacheWrite: 0 },
+      },
+    },
+    ctx,
+  );
+  // Non-agentrouter calls must not be counted.
+  hooks.get("message_end")!(
+    {
+      message: {
+        role: "assistant",
+        provider: "openai-codex",
+        model: "gpt-5",
+        stopReason: "stop",
+        usage: { input: 999, output: 10, cacheRead: 999, cacheWrite: 0 },
+      },
+    },
+    ctx,
+  );
+
+  const stats = getSessionCacheStats();
+  assert.equal(stats.requests, 2, "only agentrouter responses are counted");
+  assert.equal(stats.hits, 1, "one response had cacheRead > 0");
+  assert.equal(stats.inputTokens, 700);
+  assert.equal(stats.cacheReadTokens, 800);
+  assert.equal(stats.cacheWriteTokens, 100);
+  assert.equal(stats.byModel["deepseek-v4.1-flash"]?.hits, 1);
+  assert.equal(stats.byModel["gpt-6.2-sol"]?.hits, 0);
+
+  const report = buildCacheStatsReport();
+  assert.equal(report.sessionReqHitRate, 50);
+  assert.ok(Math.abs(report.sessionHitRate - (800 / 1500) * 100) < 0.01);
+
+  const text = renderCacheStatsText(report);
+  assert.ok(text.includes("AgentRouter · Cache Statistics"), "cache stats text header");
+  assert.ok(text.includes("1 hit(s) (50.0%)"), "cache stats text hit rate");
+
+  const theme = { fg: (_t: string, s: string) => s, bold: (s: string) => s } as any;
+  const boxed = renderCacheStatsBody(report, theme, 80, (s: string, w: number) => s.slice(0, w));
+  assert.ok(boxed.some((line) => line.includes("Session hits")), "cache stats box renders session hits row");
+
+  const notifications: string[] = [];
+  await commands.get("agentrouter")!.handler("cache stats", {
+    mode: "print",
+    hasUI: false,
+    ui: { notify: (msg: string) => notifications.push(msg) },
+  });
+  assert.ok(notifications.some((n) => n.includes("AgentRouter · Cache Statistics")), "/agentrouter cache stats notifies stats");
+  resetSessionCacheStats();
+}
+
+console.log("ok: model registration, framing, Responses items, redaction, translation, cache stats, and legacy protocols");

@@ -56,7 +56,8 @@ Models are discovered dynamically from `GET /v1/models`. Default snapshot models
 | `/agentrouter` | Open interactive menu (`Status`, `Usage`, `Cache`) |
 | `/agentrouter status` | View live per-model quota, pricing, and cache status |
 | `/agentrouter usage` | Inspect monthly billing total and per-model token usage |
-| `/agentrouter cache` | Toggle prompt cache `on`/`off` or switch cache mode |
+| `/agentrouter cache` | Toggle prompt cache `on`/`off`, switch cache mode, or view statistics |
+| `/agentrouter cache stats` | Show session & monthly cache hit rate and token breakdown |
 
 ### Cache Modes
 
