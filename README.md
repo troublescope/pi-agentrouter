@@ -1,22 +1,48 @@
+<div align="center">
+
 # pi-agentrouter
 
-Unified [AgentRouter](https://agentrouter.org) provider for [Pi](https://pi.dev) with live model discovery, WAF auto-recovery, and configurable prompt caching.
+**Unified [AgentRouter](https://agentrouter.org) provider for [Pi](https://pi.dev).**
 
-## Install
+Live catalog discovery, WAF auto-recovery, and configurable prompt caching.
+
+</div>
+
+---
+
+## Installation
+
+Install directly from GitHub with `pi`:
 
 ```bash
-pi install /path/to/pi-agentrouter
+pi install git:github.com/troublescope/pi-agentrouter
 ```
 
-Configure your API key via `/login agentrouter` or:
+Or install from a local clone:
+
+```bash
+git clone https://github.com/troublescope/pi-agentrouter.git
+pi install ./pi-agentrouter
+```
+
+### Authentication
+
+Run `/login agentrouter` inside Pi, or export your API key:
 
 ```bash
 export AGENTROUTER_API_KEY="your-key"
 ```
 
+## Features
+
+- **Live Model Discovery** — Fetches available models from `GET /v1/models` on startup and `/login`, with a built-in static snapshot for offline fallback.
+- **WAF Auto-Recovery** — Automatically detects upstream WAF blocks, sanitizes and redacts poisoned turns, and retries cleanly.
+- **Configurable Prompt Caching** — Supports `simple`, `medium`, `hard`, and `off` caching policies across OpenAI Completions, OpenAI Responses, and Anthropic Messages.
+- **Cross-Protocol Framing** — Handles session affinity headers, response item ID stripping, and model-specific thinking/reasoning configurations.
+
 ## Models
 
-Discovered live from `GET /v1/models` on startup and `/login`.
+Models are discovered dynamically from `GET /v1/models`. Default snapshot models:
 
 | Model | Context | Input | Protocol | Thinking |
 | :--- | :--- | :--- | :--- | :--- |
@@ -27,20 +53,26 @@ Discovered live from `GET /v1/models` on startup and `/login`.
 
 | Command | Description |
 | :--- | :--- |
-| `/agentrouter` | Interactive menu (`Status`, `Usage`, `Cache`) |
-| `/agentrouter status` | Live per-model quota, pricing, and cache status |
-| `/agentrouter usage` | Monthly billing total and per-model token usage |
-| `/agentrouter cache` | Toggle prompt cache `on`/`off` or set mode (`simple`, `medium`, `hard`) |
+| `/agentrouter` | Open interactive menu (`Status`, `Usage`, `Cache`) |
+| `/agentrouter status` | View live per-model quota, pricing, and cache status |
+| `/agentrouter usage` | Inspect monthly billing total and per-model token usage |
+| `/agentrouter cache` | Toggle prompt cache `on`/`off` or switch cache mode |
 
 ### Cache Modes
 
-- `simple` — Default. Keeps `openai-responses` stateless while preserving completions/Anthropic caching.
-- `medium` — Enables `prompt_cache_key` (`in_memory`) and session affinity headers across all APIs.
-- `hard` — Enables `24h` retention and Anthropic prefix `cache_control` pinning.
-- `off` — Strips all cache keys, retention settings, `cache_control` blocks, and session headers.
+| Mode | Behavior |
+| :--- | :--- |
+| `simple` | **Default.** Keeps `openai-responses` stateless while preserving completions and Anthropic caching. |
+| `medium` | Enables `prompt_cache_key` (`in_memory`) and session affinity headers across all APIs. |
+| `hard` | Enables `24h` retention and Anthropic prefix `cache_control` pinning. |
+| `off` | Strips all cache keys, retention settings, `cache_control` blocks, and session headers. |
 
 ## Development
 
 ```bash
+# Run extension locally
+npm run dev
+
+# Run test suite
 npm test
 ```
