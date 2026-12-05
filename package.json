@@ -1,0 +1,35 @@
+{
+  "name": "pi-agentrouter",
+  "version": "1.0.0",
+  "description": "AgentRouter provider for Pi with live catalog discovery, WAF recovery, and configurable prompt caching.",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "pi-coding-agent",
+    "agentrouter",
+    "provider",
+    "llm-router"
+  ],
+  "files": [
+    "index.ts",
+    "agentrouter-commands.ts",
+    "README.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "imports": {
+    "#extension": "./index.ts"
+  },
+  "scripts": {
+    "dev": "pi -e ./index.ts",
+    "test": "node ./check-framing.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
