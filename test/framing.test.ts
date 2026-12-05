@@ -80,6 +80,10 @@ assert.match(notices.at(-1)!, /Unknown cache option "bogus"/);
 await commands.get("agentrouter")!.handler("cache status", probeCtx);
 assert.match(notices.at(-1)!, /Cache: (ON|OFF) \((simple|medium|hard)\)/);
 
+const modelSelect = hooks.get("model_select")!;
+await modelSelect({ source: "set", model: { provider: "openrouter", id: "other-model" } }, probeCtx);
+await modelSelect({ source: "restore", model: { provider: "agentrouter", id: "gpt-6.2-sol" } }, probeCtx);
+
 // PANEL_CHECK (arnative box): every line is exactly the width (the frame pads), the rounded
 // corners open and close the box, colour follows meaning, and a long provider error is clipped.
 type Report = Parameters<typeof renderStatusBody>[0];
@@ -688,12 +692,20 @@ assert.equal(
   resetSessionCacheStats();
   resetCacheEpoch();
   const statusUpdates: Array<[string, string | undefined]> = [];
+  const footerPaint: Array<[string, string]> = [];
   const uiCtx = {
     ...ctx,
     hasUI: true,
     ui: {
       ...ctx.ui,
       setStatus: (key: string, value: string | undefined) => statusUpdates.push([key, value]),
+      theme: {
+        fg: (color: string, text: string) => {
+          footerPaint.push([color, text]);
+          return text;
+        },
+        bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
+      },
     },
   };
 
@@ -744,6 +756,9 @@ assert.equal(
   assert.equal(stats.byModel["deepseek-v4.1-flash"]?.hits, 1);
   assert.equal(stats.byModel["gpt-6.2-sol"]?.hits, 0);
   assert.ok(statusUpdates.some(([k, v]) => k === "agentrouter-cache" && v?.includes("◆ cache ·")), "live footer status updated");
+  assert.ok(footerPaint.some(([color, text]) => color === "text" && text === `\x1b[1m${getCacheConfig().mode}\x1b[22m`), "mode uses bold normal-contrast text");
+  assert.ok(footerPaint.some(([color, text]) => color === "text" && text === "(800 read)"), "token count uses normal-contrast text");
+  assert.ok(!footerPaint.some(([color]) => color === "dim" || color === "muted"), "cache footer avoids low-contrast colors");
 
   const prices = new Map([
     ["gpt-6.2-sol", { inputPerMillion: 2, outputPerMillion: 10 }],

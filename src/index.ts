@@ -12,7 +12,7 @@
  *   2. /model → every model the account's /v1/models catalog lists
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import {
   AGENTROUTER_CLIENT_HEADERS,
   MODEL_BLUEPRINTS,
@@ -87,23 +87,23 @@ function compactTokens(value: number): string {
 }
 
 function formatCacheStatusLine(
-  theme: { fg?: (color: string, text: string) => string } | undefined,
+  theme: Theme | undefined,
   mode: CacheMode,
   hitRate: number,
   cacheReadTokens: number,
   savedUsd: number,
 ): string {
-  const fg = theme?.fg ? (color: string, text: string) => theme.fg!(color, text) : (_c: string, text: string) => text;
-  const rateColor = hitRate >= 70 ? "success" : hitRate > 0 ? "warning" : "muted";
+  const fg = (color: ThemeColor, text: string) => theme?.fg(color, text) ?? text;
+  const rateColor = hitRate >= 70 ? "success" : hitRate > 0 ? "warning" : "text";
   const parts = [
-    `${fg("accent", "◆")} ${fg("muted", "cache")}`,
-    fg("text", mode),
-    `${fg(rateColor, pct(hitRate))} ${fg("dim", `(${compactTokens(cacheReadTokens)} read)`)}`,
+    `${fg("accent", "◆")} ${fg("text", "cache")}`,
+    fg("text", theme?.bold(mode) ?? mode),
+    `${fg(rateColor, pct(hitRate))} ${fg("text", `(${compactTokens(cacheReadTokens)} read)`)}`,
   ];
   if (savedUsd > 0) {
     parts.push(fg("success", `${usd(savedUsd)} saved`));
   }
-  return parts.join(fg("dim", " · "));
+  return parts.join(fg("text", " · "));
 }
 const AZURE_RESOURCE_RE = /different Azure OpenAI resource/i;
 const MAX_AZURE_FAILOVER_RETRIES = 2;
@@ -129,6 +129,22 @@ export default function (pi: ExtensionAPI) {
   });
 
   registerAgentRouterCommands(pi);
+
+  pi.on("model_select", async ({ model, source }, ctx) => {
+    if (model.provider !== "agentrouter" || (source !== "set" && source !== "cycle")) return;
+
+    // Use Pi's settings writer so startup keeps honoring CLI and project overrides.
+    const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+    const settings = SettingsManager.create(ctx.cwd, undefined, { projectTrusted: false });
+    const { defaultProvider, defaultModel } = settings.getGlobalSettings();
+    if (defaultProvider === model.provider && defaultModel === model.id) return;
+
+    settings.setDefaultModelAndProvider(model.provider, model.id);
+    await settings.flush();
+    for (const { error } of settings.drainErrors()) {
+      ctx.ui.notify(`Could not save the AgentRouter default model: ${error.message}`, "warning");
+    }
+  });
 
   // Prune broken error messages from context so failed turns don't pollute future turns
   pi.on("context", (event, ctx) => {
@@ -205,7 +221,7 @@ export default function (pi: ExtensionAPI) {
           const savedUsd = estimateSessionSavingsUsd(stats);
           const cache = getCacheConfig();
           const line = formatCacheStatusLine(
-            ctx.ui.theme as { fg?: (color: string, text: string) => string } | undefined,
+            ctx.ui.theme,
             cache.mode,
             hitRate,
             stats.cacheReadTokens,

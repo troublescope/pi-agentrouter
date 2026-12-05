@@ -666,7 +666,7 @@ export class AgentRouterMenu<K extends string = MenuAction> {
     const t = this.theme;
     const lines = [
       t.fg("accent", t.bold(this.title)),
-      t.fg("muted", this.desc),
+      t.fg("text", this.desc),
       "",
     ];
     for (const [i, item] of this.rows.entries()) {

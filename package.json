@@ -26,7 +26,8 @@
   },
   "scripts": {
     "dev": "pi -e ./src/index.ts",
-    "test": "node ./test/framing.test.ts"
+    "test": "node ./test/framing.test.ts",
+    "test:pi": "node ./test/model-preference.test.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

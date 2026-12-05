@@ -42,12 +42,16 @@ export AGENTROUTER_API_KEY="your-key"
 
 ## Models
 
-Models are discovered dynamically from `GET /v1/models`. Default snapshot models:
+Models are discovered dynamically from `GET /v1/models`. The fallback catalog contains:
 
 | Model | Context | Input | Protocol | Thinking |
 | :--- | :--- | :--- | :--- | :--- |
 | `agentrouter/deepseek-v4.1-flash` | 128k | text, image | OpenAI Completions | `low` – `xhigh` |
 | `agentrouter/gpt-6.2-sol` | 272k | text, image | OpenAI Responses | `low` – `xhigh` |
+
+### Remember your model
+
+Switch AgentRouter models with `/model` (Enter) or `Ctrl+P`. The extension saves the model you switch to as Pi's default for new sessions. Resuming a session keeps its own model without changing this default. Pi still honors explicit `--model` choices, model scope, and trusted project settings. If the saved model is no longer available, Pi can fall back to another model.
 
 ## Commands
 
@@ -75,6 +79,9 @@ Models are discovered dynamically from `GET /v1/models`. Default snapshot models
 # Run extension locally
 npm run dev
 
-# Run test suite
+# Run unit checks
 npm test
+
+# Verify startup model persistence with a local Pi CLI (offline)
+npm run test:pi
 ```
