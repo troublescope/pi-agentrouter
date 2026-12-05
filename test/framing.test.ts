@@ -4,23 +4,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import register, {
   MODEL_BLUEPRINTS,
   blueprintFor,
-  getCacheConfig,
-  getCacheEpoch,
-  getSessionCacheStats,
-  resetCacheEpoch,
-  resetSessionCacheStats,
-  setCacheConfig,
 } from "../src/index.ts";
 import { AGENTROUTER_PROBE_TARGETS } from "../src/catalog/blueprints.ts";
-import { buildCacheStatsReport, estimateSavedUsd } from "../src/commands/api.ts";
 import {
   AgentRouterMenu,
   borderPainter,
   boxFrame,
   packPairs,
-  renderBar,
-  renderCacheStatsBody,
-  renderCacheStatsText,
   renderStatusBody,
   renderUsageBody,
   statusRow,
@@ -31,8 +21,10 @@ import {
 type Wire = Record<string, any>;
 const hooks = new Map<string, (event: Wire, ctx: Wire) => any>();
 const commands = new Map<string, Wire>();
+const emitted: Array<[string, Wire]> = [];
 let provider: Wire = {};
 register({
+  events: { emit: (name: string, data: Wire) => emitted.push([name, data]) },
   registerProvider(name: string, config: Wire) {
     assert.equal(name, "agentrouter");
     provider = config;
@@ -57,7 +49,7 @@ for (const [name, options] of commands) {
 // Subcommand completions must cover exactly the accepted arguments.
 assert.deepEqual(
   (commands.get("agentrouter")!.getArgumentCompletions!("") ?? []).map((i) => i.value),
-  ["status", "usage", "cache", "cache stats", "cache reset", "cache on", "cache off", "cache simple", "cache medium", "cache hard"]
+  ["status", "usage"]
 );
 // Dispatch check: bad input is rejected locally, without touching the network.
 const notices: string[] = [];
@@ -75,10 +67,8 @@ assert.match(notices.at(-1)!, /Unknown argument "bogus"/);
 await commands.get("agentrouter")!.handler("", probeCtx);
 assert.match(notices.at(-1)!, /pi-agentrouter \| Menu:/);
 assert.match(notices.at(-1)!, /https:\/\/agentrouter\.org/);
-await commands.get("agentrouter")!.handler("cache bogus", probeCtx);
-assert.match(notices.at(-1)!, /Unknown cache option "bogus"/);
-await commands.get("agentrouter")!.handler("cache status", probeCtx);
-assert.match(notices.at(-1)!, /Cache: (ON|OFF) \((simple|medium|hard)\)/);
+await commands.get("agentrouter")!.handler("cache stats", probeCtx);
+assert.match(notices.at(-1)!, /Use \/cachedx stats/);
 
 const modelSelect = hooks.get("model_select")!;
 await modelSelect({ source: "set", model: { provider: "openrouter", id: "other-model" } }, probeCtx);
@@ -354,122 +344,18 @@ const foreignSaved = structuredClone(foreign);
 hooks.get("before_provider_request")!({ payload: foreign }, { model: { provider: "openai-codex" } });
 assert.deepEqual(foreign, foreignSaved, "same model on another provider must not be modified");
 
-// SESSION_MARKER_STRIP: the gateway binds Responses-API sessions to one upstream Azure
-// resource via prompt_cache_key / session headers; after a pool failover that binding
-// produces "item was created under a different Azure OpenAI resource". Responses calls
-// must leave the markers out; completions calls keep them (their cache affinity is safe).
+// With no cache listener, the provider still frames requests and leaves Pi's native cache fields alone.
 {
-  const savedCfg = getCacheConfig();
-  try {
-    setCacheConfig({ enabled: true, mode: "simple" }, { persist: false });
-    const responsesCtx = { model: { provider: "agentrouter", api: "openai-responses" }, modelRegistry, ui: { notify() {} } };
-    const responsesPayload = {
-      model: "gpt-6.1-sol",
-      input: [{ role: "user", content: "hello" }],
-      store: false,
-      prompt_cache_key: "sess-1",
-    } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!({ payload: responsesPayload }, responsesCtx);
-    assert.equal("prompt_cache_key" in responsesPayload, false, "responses payloads must not carry the session cache key");
-
-    const completionsPayload = { model: "gpt-5.6-sol", messages: [{ role: "user", content: "hello" }], prompt_cache_key: "sess-1" };
-    await hooks.get("before_provider_request")!({ payload: completionsPayload }, { model: { provider: "agentrouter", api: "openai-completions" }, modelRegistry, ui: { notify() {} } });
-    assert.equal((completionsPayload as Record<string, unknown>).prompt_cache_key, "sess-1", "completions payloads keep their cache key");
-
-    const responsesHeaders: Record<string, string | null> = { session_id: "sess-1", "x-client-request-id": "sess-1", authorization: "Bearer x" };
-    hooks.get("before_provider_headers")!({ headers: responsesHeaders }, { model: { provider: "agentrouter", api: "openai-responses" } });
-    assert.equal(responsesHeaders.session_id, null, "responses calls drop the session_id header");
-    assert.equal(responsesHeaders["x-client-request-id"], null, "responses calls drop the client request id header");
-    assert.equal(responsesHeaders.authorization, "Bearer x", "auth headers are untouched");
-
-    const completionsHeaders: Record<string, string | null> = { session_id: "sess-1", "x-client-request-id": "sess-1" };
-    hooks.get("before_provider_headers")!({ headers: completionsHeaders }, { model: { provider: "agentrouter", api: "openai-completions" } });
-    assert.equal(completionsHeaders.session_id, "sess-1", "completions calls keep the session headers");
-  } finally {
-    setCacheConfig(savedCfg, { persist: false });
-  }
-}
-
-// CACHE_MODES: verify off, simple, medium, and hard cache policies on payload and headers.
-{
-  const savedCfg = getCacheConfig();
-  try {
-    // OFF: strips prompt_cache_key, prompt_cache_retention, cache_control, and session headers on all APIs.
-    setCacheConfig({ enabled: false, mode: "hard" }, { persist: false });
-    const offCompletions = {
-      model: "deepseek-v4.1-flash",
-      messages: [{ role: "user", content: "hello" }],
-      prompt_cache_key: "k-1",
-      prompt_cache_retention: "24h",
-    } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: offCompletions },
-      { model: { provider: "agentrouter", api: "openai-completions" }, modelRegistry, ui: { notify() {} } },
-    );
-    assert.equal("prompt_cache_key" in offCompletions, false, "cache off removes prompt_cache_key");
-    assert.equal("prompt_cache_retention" in offCompletions, false, "cache off removes prompt_cache_retention");
-
-    const offAnthropic = {
-      model: "claude-opus-5",
-      system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
-    } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: offAnthropic },
-      { model: { provider: "agentrouter", api: "anthropic-messages" }, modelRegistry, ui: { notify() {} } },
-    );
-    assert.equal("cache_control" in (offAnthropic.system as Record<string, unknown>[])[0]!, false, "cache off strips system cache_control");
-    assert.equal("cache_control" in ((offAnthropic.messages as Record<string, unknown>[])[0]!.content as Record<string, unknown>[])[0]!, false, "cache off strips message cache_control");
-
-    const offHeaders: Record<string, string | null> = { session_id: "s1", "x-client-request-id": "r1" };
-    hooks.get("before_provider_headers")!({ headers: offHeaders }, { model: { provider: "agentrouter", api: "openai-completions" } });
-    assert.equal(offHeaders.session_id, null, "cache off strips session_id header");
-    assert.equal(offHeaders["x-client-request-id"], null, "cache off strips x-client-request-id header");
-
-    // MEDIUM: enables prompt_cache_key + in_memory retention and keeps session headers on Responses API.
-    setCacheConfig({ enabled: true, mode: "medium" }, { persist: false });
-    const medResponses = {
-      model: "gpt-6.2-sol",
-      input: [{ role: "user", content: "hello medium" }],
-    } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: medResponses },
-      { model: { provider: "agentrouter", api: "openai-responses" }, modelRegistry, ui: { notify() {} } },
-    );
-    assert.equal(typeof medResponses.prompt_cache_key, "string", "medium mode derives prompt_cache_key");
-    assert.equal(medResponses.prompt_cache_retention, "in_memory", "medium mode sets in_memory retention");
-
-    const medHeaders: Record<string, string | null> = { session_id: "s1", "x-client-request-id": "r1" };
-    hooks.get("before_provider_headers")!({ headers: medHeaders }, { model: { provider: "agentrouter", api: "openai-responses" } });
-    assert.equal(medHeaders.session_id, "s1", "medium mode keeps session_id on Responses API");
-
-    // HARD: forces 24h retention on OpenAI APIs and pins Anthropic system + last message cache_control.
-    setCacheConfig({ enabled: true, mode: "hard" }, { persist: false });
-    const hardResponses = {
-      model: "gpt-6.2-sol",
-      input: [{ role: "user", content: "hello hard" }],
-      prompt_cache_retention: "in_memory",
-    } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: hardResponses },
-      { model: { provider: "agentrouter", api: "openai-responses" }, modelRegistry, ui: { notify() {} } },
-    );
-    assert.equal(hardResponses.prompt_cache_retention, "24h", "hard mode forces 24h retention");
-
-    const hardAnthropic = {
-      model: "claude-opus-5",
-      system: "You are pi.",
-      messages: [{ role: "user", content: "hello hard" }],
-    } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: hardAnthropic },
-      { model: { provider: "agentrouter", api: "anthropic-messages" }, modelRegistry, ui: { notify() {} } },
-    );
-    assert.deepEqual((hardAnthropic.system as Record<string, unknown>[])[0]!.cache_control, { type: "ephemeral" }, "hard mode pins system cache_control");
-    assert.deepEqual(((hardAnthropic.messages as Record<string, unknown>[])[0]!.content as Record<string, unknown>[])[0]!.cache_control, { type: "ephemeral" }, "hard mode pins last message cache_control");
-  } finally {
-    setCacheConfig(savedCfg, { persist: false });
-  }
+  const payload = { model: "gpt-6.2-sol", input: [{ role: "user", content: "hello" }], prompt_cache_key: "native-key" };
+  const responsesCtx = { ...ctx, model: { provider: "agentrouter", api: "openai-responses" } };
+  await hooks.get("before_provider_request")!({ payload }, responsesCtx);
+  const [event, data] = emitted.at(-1)!;
+  assert.equal(event, "pi-cachedx:agentrouter-payload");
+  assert.equal(data.api, "openai-responses");
+  assert.equal(data.payload, payload);
+  assert.ok(payload.input[0]!.content.startsWith(PREAMBLE));
+  assert.equal(payload.prompt_cache_key, "native-key");
+  assert.equal(hooks.has("before_provider_headers"), false);
 }
 
 // RESOURCE_ITEM_STATE: Azure looks a replayed item id up on the resource that created
@@ -687,202 +573,4 @@ assert.equal(
   "prose translated, fenced code verbatim, layout preserved",
 );
 
-// CACHE_STATS: verify session cache statistics tracking, USD savings, visual bars, live status bar, and reset.
-{
-  resetSessionCacheStats();
-  resetCacheEpoch();
-  const statusUpdates: Array<[string, string | undefined]> = [];
-  const footerPaint: Array<[string, string]> = [];
-  const uiCtx = {
-    ...ctx,
-    hasUI: true,
-    ui: {
-      ...ctx.ui,
-      setStatus: (key: string, value: string | undefined) => statusUpdates.push([key, value]),
-      theme: {
-        fg: (color: string, text: string) => {
-          footerPaint.push([color, text]);
-          return text;
-        },
-        bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
-      },
-    },
-  };
-
-  hooks.get("message_end")!(
-    {
-      message: {
-        role: "assistant",
-        provider: "agentrouter",
-        model: "deepseek-v4.1-flash",
-        stopReason: "stop",
-        usage: { input: 200, output: 50, cacheRead: 800, cacheWrite: 100 },
-      },
-    },
-    uiCtx,
-  );
-  hooks.get("message_end")!(
-    {
-      message: {
-        role: "assistant",
-        provider: "agentrouter",
-        model: "gpt-6.2-sol",
-        stopReason: "stop",
-        usage: { input: 500, output: 40, cacheRead: 0, cacheWrite: 0 },
-      },
-    },
-    uiCtx,
-  );
-  // Non-agentrouter calls must not be counted.
-  hooks.get("message_end")!(
-    {
-      message: {
-        role: "assistant",
-        provider: "openai-codex",
-        model: "gpt-5",
-        stopReason: "stop",
-        usage: { input: 999, output: 10, cacheRead: 999, cacheWrite: 0 },
-      },
-    },
-    uiCtx,
-  );
-
-  const stats = getSessionCacheStats();
-  assert.equal(stats.requests, 2, "only agentrouter responses are counted");
-  assert.equal(stats.hits, 1, "one response had cacheRead > 0");
-  assert.equal(stats.inputTokens, 700);
-  assert.equal(stats.cacheReadTokens, 800);
-  assert.equal(stats.cacheWriteTokens, 100);
-  assert.equal(stats.byModel["deepseek-v4.1-flash"]?.hits, 1);
-  assert.equal(stats.byModel["gpt-6.2-sol"]?.hits, 0);
-  assert.ok(statusUpdates.some(([k, v]) => k === "agentrouter-cache" && v?.includes("◆ cache ·")), "live footer status updated");
-  assert.ok(footerPaint.some(([color, text]) => color === "text" && text === `\x1b[1m${getCacheConfig().mode}\x1b[22m`), "mode uses bold normal-contrast text");
-  assert.ok(footerPaint.some(([color, text]) => color === "text" && text === "(800 read)"), "token count uses normal-contrast text");
-  assert.ok(!footerPaint.some(([color]) => color === "dim" || color === "muted"), "cache footer avoids low-contrast colors");
-
-  const prices = new Map([
-    ["gpt-6.2-sol", { inputPerMillion: 2, outputPerMillion: 10 }],
-    ["gemini-4-carbon", { inputPerMillion: 2, outputPerMillion: 10 }],
-  ]);
-  assert.equal(estimateSavedUsd("gpt-6.2-sol", 1_000_000, prices)?.savedUsd, 1.8, "90% discount for GPT");
-  assert.equal(estimateSavedUsd("gemini-4-carbon", 1_000_000, prices)?.savedUsd, 1.5, "75% discount for Gemini");
-
-  const report = buildCacheStatsReport();
-  assert.equal(report.sessionReqHitRate, 50);
-  assert.ok(Math.abs(report.sessionHitRate - (800 / 1500) * 100) < 0.01);
-  assert.equal(renderBar(50, 10), "█████░░░░░");
-
-  const text = renderCacheStatsText(report);
-  assert.ok(text.includes("AgentRouter · Cache Statistics"), "cache stats text header");
-  assert.ok(text.includes("1/2 reqs, 50.0%"), "cache stats text hit rate");
-  assert.ok(text.includes("est. saved $"), "cache stats text shows USD saved");
-
-  const theme = { fg: (_t: string, s: string) => s, bold: (s: string) => s } as any;
-  const boxed = renderCacheStatsBody(report, theme, 90, (s: string, w: number) => s.slice(0, w));
-  assert.ok(boxed.some((line) => line.includes("Session hits")), "cache stats box renders session hits row");
-  assert.ok(boxed.some((line) => line.includes("Est. saved")), "cache stats box renders Est. saved row");
-
-  const notifications: string[] = [];
-  await commands.get("agentrouter")!.handler("cache stats", {
-    mode: "print",
-    hasUI: false,
-    ui: { notify: (msg: string) => notifications.push(msg) },
-  });
-  assert.ok(notifications.some((n) => n.includes("AgentRouter · Cache Statistics")), "/agentrouter cache stats notifies stats");
-
-  await commands.get("agentrouter")!.handler("cache reset", {
-    mode: "print",
-    hasUI: true,
-    ui: {
-      notify: (msg: string) => notifications.push(msg),
-      setStatus: (key: string, value: string | undefined) => statusUpdates.push([key, value]),
-    },
-  });
-  assert.equal(getSessionCacheStats().requests, 0, "/agentrouter cache reset clears session stats");
-  resetSessionCacheStats();
-}
-
-// UNIVERSAL_CACHE_&_FAILOVER: verify Anthropic 4-breakpoint cap + tools pinning, non-GPT completions,
-// and Azure pool-failover epoch rotation.
-{
-  const savedCfg = getCacheConfig();
-  try {
-    setCacheConfig({ enabled: true, mode: "hard" }, { persist: false });
-    resetCacheEpoch();
-
-    // Anthropic: strips stale breakpoints from older messages, pins system + tools.at(-1) + last 2 messages.
-    const anthropicPayload = {
-      model: "claude-opus-5",
-      system: "You are pi.",
-      tools: [{ name: "a" }, { name: "b" }],
-      messages: [
-        { role: "user", content: [{ type: "text", text: "m1", cache_control: { type: "ephemeral" } }] },
-        { role: "assistant", content: [{ type: "text", text: "m2", cache_control: { type: "ephemeral" } }] },
-        { role: "user", content: "m3" },
-      ],
-    } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: anthropicPayload },
-      { model: { provider: "agentrouter", api: "anthropic-messages" }, modelRegistry, ui: { notify() {} } },
-    );
-    const msgs = anthropicPayload.messages as Array<Record<string, any>>;
-    assert.equal("cache_control" in msgs[0]!.content[0], false, "stale breakpoint stripped from older message");
-    assert.deepEqual((anthropicPayload.tools as any[])[1].cache_control, { type: "ephemeral" }, "last tool pinned");
-    assert.deepEqual(msgs[1]!.content[0].cache_control, { type: "ephemeral" }, "second-to-last message pinned");
-    assert.deepEqual(msgs[2]!.content[0].cache_control, { type: "ephemeral" }, "last message pinned");
-
-    // Non-GPT completions models (DeepSeek, Gemini, GLM) all get prompt_cache_key + 24h retention.
-    for (const modelId of ["deepseek-v4.1-flash", "gemini-4-carbon", "glm-5.3", "future-model-x"]) {
-      const p = { model: modelId, messages: [{ role: "user", content: "hello" }] } as Record<string, unknown>;
-      await hooks.get("before_provider_request")!(
-        { payload: p },
-        { model: { provider: "agentrouter", api: "openai-completions" }, modelRegistry, ui: { notify() {} } },
-      );
-      assert.ok(String(p.prompt_cache_key).startsWith(`ar-${modelId}-`), `${modelId}: cache key derived`);
-      assert.equal(p.prompt_cache_retention, "24h", `${modelId}: 24h retention in hard mode`);
-    }
-
-    // Azure failover recovery: error rotates cacheEpoch, prompt_cache_key, and session headers.
-    const responsesPayload = { model: "gpt-6.2-sol", input: [{ role: "user", content: "hello" }] } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: responsesPayload },
-      { model: { provider: "agentrouter", api: "openai-responses" }, modelRegistry, ui: { notify() {} } },
-    );
-    const keyBefore = String(responsesPayload.prompt_cache_key);
-    assert.equal(getCacheEpoch(), 0);
-
-    const retry = hooks.get("message_end")!(
-      {
-        message: {
-          role: "assistant",
-          provider: "agentrouter",
-          stopReason: "error",
-          errorMessage: "The requested item was created under a different Azure OpenAI resource",
-        },
-      },
-      ctx,
-    );
-    assert.ok(retry?.message?.errorMessage?.includes("provider returned error"), "Azure failover triggers retry");
-    assert.equal(getCacheEpoch(), 1);
-
-    const rotatedPayload = { model: "gpt-6.2-sol", input: [{ role: "user", content: "hello" }] } as Record<string, unknown>;
-    await hooks.get("before_provider_request")!(
-      { payload: rotatedPayload },
-      { model: { provider: "agentrouter", api: "openai-responses" }, modelRegistry, ui: { notify() {} } },
-    );
-    assert.equal(rotatedPayload.prompt_cache_key, `${keyBefore}-e1`, "cache key rotated with epoch");
-
-    const rotatedHeaders: Record<string, string | null> = { session_id: "sess-1", "x-client-request-id": "req-1" };
-    hooks.get("before_provider_headers")!(
-      { headers: rotatedHeaders },
-      { model: { provider: "agentrouter", api: "openai-responses" } },
-    );
-    assert.equal(rotatedHeaders.session_id, "sess-1-e1", "session_id rotated with epoch");
-    assert.equal(rotatedHeaders["x-client-request-id"], "req-1-e1", "x-client-request-id rotated with epoch");
-  } finally {
-    resetCacheEpoch();
-    setCacheConfig(savedCfg, { persist: false });
-  }
-}
-
-console.log("ok: model registration, framing, Responses items, redaction, translation, cache stats, universal cache, and legacy protocols");
+console.log("ok: model registration, framing, Responses items, redaction, translation, cache integration, and legacy protocols");

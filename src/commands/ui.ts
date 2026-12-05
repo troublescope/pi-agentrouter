@@ -1,11 +1,7 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
-import { getCacheConfig, type CacheMode } from "../framing/cache.ts";
 import {
-  pct,
   tokens,
   usd,
-  type CacheStatsModelRow,
-  type CacheStatsReport,
   type PricingEntry,
   type StatusReport,
   type StatusRow,
@@ -272,17 +268,6 @@ export function renderStatusBody(
 
   const pricingColor = report.pricingState === "live" ? "success" : report.pricingState === "stale" ? "warning" : "error";
   lines.push("");
-  const cache = getCacheConfig();
-  lines.push(
-    statusRow(
-      "Cache",
-      cache.enabled ? "ON" : "OFF",
-      [`mode: ${cache.mode}`],
-      paint,
-      cache.enabled ? "success" : "warning",
-      column,
-    ),
-  );
   lines.push(statusRow("Pricing", report.pricingState.toUpperCase(), [report.pricingNote], paint, pricingColor, column));
   lines.push(statusRow("Probe", "POST", ["max_tokens=1 per model, on that model's own endpoint"], paint, "muted", column));
   lines.push(statusRow("Ready", readyLabel(report), [`${report.rows.length} models probed`], paint, readyColor(report), column));
@@ -417,185 +402,13 @@ export async function showUsagePanel(ctx: ExtensionCommandContext, report: Usage
 }
 
 /* ------------------------------------------------------------------ *
- * Cache statistics rendering
- * ------------------------------------------------------------------ */
-
-const CACHE_HEADERS = ["MODEL", "INPUT", "CACHE READ", "CACHE WRITE", "HIT RATE", "SAVED"] as const;
-
-export function renderBar(percent: number, width = 12): string {
-  const clamped = Math.max(0, Math.min(100, percent));
-  const filled = Math.round((clamped / 100) * width);
-  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, width - filled))}`;
-}
-
-function cacheColumnWidths(rows: CacheStatsModelRow[]): number[] {
-  const cells = (row: CacheStatsModelRow) => [
-    row.model,
-    tokens(row.input),
-    tokens(row.cacheRead),
-    tokens(row.cacheWrite),
-    pct(row.hitRate),
-    row.savedUsd !== null ? usd(row.savedUsd) : "?",
-  ];
-  return CACHE_HEADERS.map((header, i) =>
-    Math.max(header.length, ...rows.map((row) => cells(row)[i].length)),
-  );
-}
-
-export function renderCacheStatsText(report: CacheStatsReport): string {
-  const { config, session } = report;
-  const lines: string[] = [
-    "AgentRouter · Cache Statistics",
-    `Policy: ${config.enabled ? "ON" : "OFF"} (${config.mode})`,
-    "",
-    `Session: [${renderBar(report.sessionHitRate)}] ${pct(report.sessionHitRate)} token hit`
-      + ` (${session.hits}/${session.requests} reqs, ${pct(report.sessionReqHitRate)})`
-      + ` | read ${tokens(session.cacheReadTokens)}, write ${tokens(session.cacheWriteTokens)},`
-      + ` input ${tokens(session.inputTokens)} | est. saved ${usd(report.sessionSavedUsd)}`,
-    `Monthly (${report.month}): [${renderBar(report.monthlyHitRate)}] ${pct(report.monthlyHitRate)} token hit`
-      + ` (${report.localFiles} file(s), ${report.localRecords} record(s))`
-      + ` | read ${tokens(report.monthlyCacheRead)}, write ${tokens(report.monthlyCacheWrite)},`
-      + ` input ${tokens(report.monthlyInput)} | est. saved ${usd(report.monthlySavedUsd)}`
-      + ` (of ${usd(report.monthlyUncachedUsd)} uncached)`,
-  ];
-
-  if (report.monthlyRows.length > 0) {
-    lines.push("");
-    const widths = cacheColumnWidths(report.monthlyRows);
-    lines.push(CACHE_HEADERS.map((h, i) => h.padEnd(widths[i]!)).join("  "));
-    for (const row of report.monthlyRows) {
-      lines.push(
-        [
-          row.model.padEnd(widths[0]!),
-          tokens(row.input).padEnd(widths[1]!),
-          tokens(row.cacheRead).padEnd(widths[2]!),
-          tokens(row.cacheWrite).padEnd(widths[3]!),
-          pct(row.hitRate).padEnd(widths[4]!),
-          (row.savedUsd !== null ? usd(row.savedUsd) : "?").padEnd(widths[5]!),
-        ].join("  "),
-      );
-    }
-  }
-
-  return lines.join("\n");
-}
-
-export function renderCacheStatsBody(
-  report: CacheStatsReport,
-  theme: Theme,
-  width: number,
-  clip: Clip,
-  thinkingLevel?: string,
-): string[] {
-  const paint: StatusPainter = (token, text) => theme.fg(token as never, text);
-  const { config, session } = report;
-  const column = "Local sessions".length;
-  const sessionRateColor = report.sessionHitRate >= 70 ? "success" : report.sessionHitRate > 0 ? "warning" : "muted";
-  const monthlyRateColor = report.monthlyHitRate >= 70 ? "success" : report.monthlyHitRate > 0 ? "warning" : "muted";
-
-  const lines: string[] = [
-    theme.fg("accent", theme.bold("AgentRouter · Cache Statistics")),
-    theme.fg("muted", "Prompt cache policy, live session hits, and estimated USD savings."),
-    "",
-    statusRow(
-      "Policy",
-      config.enabled ? "ON" : "OFF",
-      [`mode: ${config.mode}`],
-      paint,
-      config.enabled ? "success" : "warning",
-      column,
-    ),
-    statusRow(
-      "Session hits",
-      `${renderBar(report.sessionHitRate)} ${pct(report.sessionHitRate)}`,
-      [
-        `${session.hits}/${session.requests} reqs`,
-        `read ${tokens(session.cacheReadTokens)}`,
-        `write ${tokens(session.cacheWriteTokens)}`,
-        `saved ${usd(report.sessionSavedUsd)}`,
-      ],
-      paint,
-      sessionRateColor,
-      column,
-    ),
-    statusRow(
-      "Monthly cache",
-      `${renderBar(report.monthlyHitRate)} ${pct(report.monthlyHitRate)}`,
-      [
-        `read ${tokens(report.monthlyCacheRead)}`,
-        `write ${tokens(report.monthlyCacheWrite)}`,
-        `input ${tokens(report.monthlyInput)}`,
-      ],
-      paint,
-      monthlyRateColor,
-      column,
-    ),
-    statusRow(
-      "Est. saved",
-      usd(report.monthlySavedUsd),
-      [
-        `of ${usd(report.monthlyUncachedUsd)} uncached`,
-        "90% GPT/Claude/DeepSeek · 75% Gemini/GLM",
-      ],
-      paint,
-      report.monthlySavedUsd > 0 ? "success" : "muted",
-      column,
-    ),
-    statusRow(
-      "Local sessions",
-      "SCANNED",
-      [`${report.localFiles} files, ${report.localRecords} records (since ${report.sinceDate})`],
-      paint,
-      "muted",
-      column,
-    ),
-  ];
-
-  lines.push("");
-  if (report.monthlyRows.length === 0) {
-    lines.push(theme.fg("muted", "(no AgentRouter cache tokens recorded in local sessions this month)"));
-  } else {
-    const widths = cacheColumnWidths(report.monthlyRows);
-    lines.push(theme.fg("muted", theme.bold(CACHE_HEADERS.map((h, i) => h.padEnd(widths[i]!)).join("  "))));
-    for (const row of report.monthlyRows) {
-      const rateColor = row.hitRate >= 70 ? "success" : row.hitRate > 0 ? "warning" : "muted";
-      lines.push(
-        [
-          theme.fg("accent", row.model.padEnd(widths[0]!)),
-          theme.fg("dim", tokens(row.input).padStart(widths[1]!)),
-          theme.fg("dim", tokens(row.cacheRead).padStart(widths[2]!)),
-          theme.fg("dim", tokens(row.cacheWrite).padStart(widths[3]!)),
-          theme.fg(rateColor, pct(row.hitRate).padStart(widths[4]!)),
-          theme.fg(row.savedUsd !== null ? "success" : "muted", (row.savedUsd !== null ? usd(row.savedUsd) : "?").padStart(widths[5]!)),
-        ].join("  "),
-      );
-    }
-  }
-
-  lines.push("");
-  lines.push(paint("accent", `${report.monthlyRows.length} models`) + paint("dim", " · [Any key] Close"));
-  return frameRows(lines, width, clip, borderPainter(theme, thinkingLevel));
-}
-
-export async function showCacheStatsPanel(ctx: ExtensionCommandContext, report: CacheStatsReport): Promise<void> {
-  const { truncateToWidth } = await import("@earendil-works/pi-tui");
-  const thinkingLevel = ctx.thinkingLevel;
-  await ctx.ui.custom<void>((_tui, theme, _keybindings, done) => ({
-    render: (width: number) => renderCacheStatsBody(report, theme, width, truncateToWidth, thinkingLevel),
-    invalidate: () => undefined,
-    handleInput: () => done(),
-  }));
-}
-
-/* ------------------------------------------------------------------ *
  * Menus
  * ------------------------------------------------------------------ */
 
 export type MenuKey = "up" | "down" | "home" | "end" | "enter" | "escape";
 export type KeyAdapter = { matches(data: string, key: MenuKey): boolean } & Record<MenuKey, MenuKey>;
 
-export type MenuAction = "status" | "usage" | "cache";
-export type CacheAction = "stats" | "reset" | "toggle" | CacheMode;
+export type MenuAction = "status" | "usage";
 export type MenuRow<K extends string = MenuAction> = { key: K; label: string; note: string };
 
 const MENU_TITLE = "pi-agentrouter · Menu";

@@ -12,7 +12,7 @@
  *   2. /model → every model the account's /v1/models catalog lists
  */
 
-import type { ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   AGENTROUTER_CLIENT_HEADERS,
   MODEL_BLUEPRINTS,
@@ -20,24 +20,7 @@ import {
   blueprintFor,
 } from "./catalog/blueprints.ts";
 import { probeLiveModels } from "./catalog/probe.ts";
-import { estimateSessionSavingsUsd, pct, tokens, usd } from "./commands/api.ts";
 import { registerAgentRouterCommands } from "./commands/index.ts";
-import {
-  applyCachePolicy,
-  bumpCacheEpoch,
-  cacheDiscountFor,
-  computeCacheHitRate,
-  getCacheConfig,
-  getCacheEpoch,
-  getSessionCacheStats,
-  recordCacheUsage,
-  resetCacheEpoch,
-  resetSessionCacheStats,
-  setCacheConfig,
-  type CacheConfig,
-  type CacheMode,
-  type SessionCacheStats,
-} from "./framing/cache.ts";
 import { isRecord } from "./framing/helpers.ts";
 import {
   WAF_BLOCK_RE,
@@ -62,52 +45,7 @@ import {
   type TranslatorContext,
 } from "./framing/translate.ts";
 
-export {
-  MODEL_BLUEPRINTS,
-  blueprintFor,
-  bumpCacheEpoch,
-  cacheDiscountFor,
-  getCacheConfig,
-  getCacheEpoch,
-  getSessionCacheStats,
-  recordCacheUsage,
-  resetCacheEpoch,
-  resetSessionCacheStats,
-  setCacheConfig,
-  stripResponseItemIds,
-  type CacheConfig,
-  type CacheMode,
-  type SessionCacheStats,
-};
-
-function compactTokens(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return tokens(value);
-}
-
-function formatCacheStatusLine(
-  theme: Theme | undefined,
-  mode: CacheMode,
-  hitRate: number,
-  cacheReadTokens: number,
-  savedUsd: number,
-): string {
-  const fg = (color: ThemeColor, text: string) => theme?.fg(color, text) ?? text;
-  const rateColor = hitRate >= 70 ? "success" : hitRate > 0 ? "warning" : "text";
-  const parts = [
-    `${fg("accent", "◆")} ${fg("text", "cache")}`,
-    fg("text", theme?.bold(mode) ?? mode),
-    `${fg(rateColor, pct(hitRate))} ${fg("text", `(${compactTokens(cacheReadTokens)} read)`)}`,
-  ];
-  if (savedUsd > 0) {
-    parts.push(fg("success", `${usd(savedUsd)} saved`));
-  }
-  return parts.join(fg("text", " · "));
-}
-const AZURE_RESOURCE_RE = /different Azure OpenAI resource/i;
-const MAX_AZURE_FAILOVER_RETRIES = 2;
-let azureFailoverRetries = 0;
+export { MODEL_BLUEPRINTS, blueprintFor, stripResponseItemIds };
 
 export default function (pi: ExtensionAPI) {
   pi.registerProvider("agentrouter", {
@@ -161,10 +99,10 @@ export default function (pi: ExtensionAPI) {
 
   // Clone message trees, including nested tool calls, before sanitizing/redacting.
   pi.on("before_provider_request", async (event, ctx) => {
-    if (!event.payload) return;
-    const model = ctx.model as { provider?: string; baseUrl?: string; api?: string } | undefined;
+    if (!isRecord(event.payload)) return;
+    const model = ctx.model;
     if (!isAgentRouterCall(event.payload, model?.provider, model?.baseUrl)) return;
-    const payload = event.payload as Record<string, unknown>;
+    const payload = event.payload;
     if (Array.isArray(payload.messages)) payload.messages = structuredClone(payload.messages);
     if (Array.isArray(payload.input)) payload.input = structuredClone(payload.input);
     // After the clone: the strip deletes ids from items pi may still hold.
@@ -177,79 +115,21 @@ export default function (pi: ExtensionAPI) {
     // framed — and framed with the reply-in-Indonesian preamble variant.
     await applyTranslation(payload, ctx as TranslatorContext);
     patchAgentRouterPayload(payload);
-    applyCachePolicy(payload, model?.api, getCacheConfig());
-  });
-
-  // Session affinity headers follow the same cache policy: stripped when cache is off,
-  // or on Responses API in simple mode (stateless failover). On Azure failover retry,
-  // rotate sticky session headers by appending the current cache epoch.
-  pi.on("before_provider_headers", (event, ctx) => {
-    const model = ctx.model as { provider?: string; api?: string } | undefined;
-    if (!model?.provider?.toLowerCase().includes("agentrouter")) return;
-    const cache = getCacheConfig();
-    if (!cache.enabled || (cache.mode === "simple" && model.api === "openai-responses")) {
-      event.headers["session_id"] = null;
-      event.headers["x-client-request-id"] = null;
-      return;
-    }
-    const epoch = getCacheEpoch();
-    if (epoch > 0 && model.api === "openai-responses") {
-      if (typeof event.headers["session_id"] === "string") {
-        event.headers["session_id"] = `${event.headers["session_id"]}-e${epoch}`;
-      }
-      if (typeof event.headers["x-client-request-id"] === "string") {
-        event.headers["x-client-request-id"] = `${event.headers["x-client-request-id"]}-e${epoch}`;
-      }
-    }
+    // Optional cache extension; emit after framing so it sees the final prefix.
+    pi.events.emit("pi-cachedx:agentrouter-payload", { payload, api: model?.api });
   });
 
   pi.on("message_end", (event, ctx) => {
     const message = event.message as Record<string, unknown>;
     const provider = (typeof message.provider === "string" ? message.provider : undefined) ?? ctx.model?.provider;
-    if (message.role === "assistant" && message.stopReason !== "error") {
+    if (message.role !== "assistant") return;
+    if (message.stopReason !== "error") {
       resetWafNotification();
-      azureFailoverRetries = 0;
-      if (provider?.toLowerCase().includes("agentrouter") && isRecord(message.usage)) {
-        const modelName =
-          (typeof message.model === "string" ? message.model : undefined)
-          ?? (ctx.model as { id?: string } | undefined)?.id
-          ?? "unknown";
-        recordCacheUsage(modelName, message.usage);
-        if (ctx.hasUI && typeof ctx.ui?.setStatus === "function") {
-          const stats = getSessionCacheStats();
-          const hitRate = computeCacheHitRate(stats.cacheReadTokens, stats.inputTokens);
-          const savedUsd = estimateSessionSavingsUsd(stats);
-          const cache = getCacheConfig();
-          const line = formatCacheStatusLine(
-            ctx.ui.theme,
-            cache.mode,
-            hitRate,
-            stats.cacheReadTokens,
-            savedUsd,
-          );
-          ctx.ui.setStatus("agentrouter-cache", line);
-        }
-      }
+      return;
     }
-    if (message.role !== "assistant" || message.stopReason !== "error") return;
     if (!provider?.toLowerCase().includes("agentrouter")) return;
 
     const errorMessage = typeof message.errorMessage === "string" ? message.errorMessage : "";
-    const cache = getCacheConfig();
-    if (
-      AZURE_RESOURCE_RE.test(errorMessage)
-      && cache.enabled
-      && cache.mode !== "simple"
-      && azureFailoverRetries < MAX_AZURE_FAILOVER_RETRIES
-    ) {
-      azureFailoverRetries += 1;
-      bumpCacheEpoch();
-      ctx.ui.notify(
-        "AgentRouter Azure resource failover detected. Rotating cache key and retrying automatically.",
-        "warning",
-      );
-      return retryableMessage(message, errorMessage);
-    }
 
     if (!WAF_BLOCK_RE.test(errorMessage)) return;
     markWafEscalation(errorMessage);

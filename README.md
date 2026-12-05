@@ -4,7 +4,7 @@
 
 **Unified [AgentRouter](https://agentrouter.org) provider for [Pi](https://pi.dev).**
 
-Live catalog discovery, WAF auto-recovery, and configurable prompt caching.
+Live catalog discovery and WAF auto-recovery. For prompt-cache controls and statistics, install `pi-cachedx`.
 
 </div>
 
@@ -37,8 +37,7 @@ export AGENTROUTER_API_KEY="your-key"
 
 - **Live Model Discovery** — Fetches available models from `GET /v1/models` on startup and `/login`, with a built-in static snapshot for offline fallback.
 - **WAF Auto-Recovery** — Automatically detects upstream WAF blocks, sanitizes and redacts poisoned turns, and retries cleanly.
-- **Configurable Prompt Caching** — Supports `simple`, `medium`, `hard`, and `off` caching policies across OpenAI Completions, OpenAI Responses, and Anthropic Messages.
-- **Cross-Protocol Framing** — Handles session affinity headers, response item ID stripping, and model-specific thinking/reasoning configurations.
+- **Cross-Protocol Framing** — Handles response item ID stripping and model-specific thinking/reasoning configurations.
 
 ## Models
 
@@ -57,21 +56,13 @@ Switch AgentRouter models with `/model` (Enter) or `Ctrl+P`. The extension saves
 
 | Command | Description |
 | :--- | :--- |
-| `/agentrouter` | Open interactive menu (`Status`, `Usage`, `Cache`) |
-| `/agentrouter status` | View live per-model quota, pricing, and cache status |
+| `/agentrouter` | Open interactive menu (`Status`, `Usage`) |
+| `/agentrouter status` | View live per-model quota and pricing |
 | `/agentrouter usage` | Inspect monthly billing total and per-model token usage |
-| `/agentrouter cache` | Toggle prompt cache `on`/`off`, switch cache mode, or view statistics |
-| `/agentrouter cache stats` | Show session & monthly cache hit rate, visual bars, and USD savings |
-| `/agentrouter cache reset` | Reset live session cache statistics |
 
-### Cache Modes
+### Prompt caching
 
-| Mode | Behavior |
-| :--- | :--- |
-| `hard` | **Default.** Aggressive `24h` retention, deterministic `prompt_cache_key`, sticky headers + Azure failover rotation, and Anthropic `system`/`tools`/multi-turn `cache_control` pinning. |
-| `medium` | Enables `prompt_cache_key` (`in_memory`) and session affinity headers across all APIs. |
-| `simple` | Keeps `openai-responses` stateless while preserving completions and Anthropic caching. |
-| `off` | Strips all cache keys, retention settings, `cache_control` blocks, and session headers. |
+AgentRouter's cache modes, Azure cache-affinity recovery, and cache statistics now live in [pi-cachedx](https://github.com/troublescope/pi-cachedx), a private repository. If you have access, install it with `pi install git:github.com/troublescope/pi-cachedx` and run `/cachedx stats`. Without `pi-cachedx`, AgentRouter uses Pi's native caching behavior.
 
 ## Development
 

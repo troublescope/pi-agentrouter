@@ -1,7 +1,7 @@
 {
   "name": "pi-agentrouter",
   "version": "1.0.0",
-  "description": "AgentRouter provider for Pi with live catalog discovery, WAF recovery, and configurable prompt caching.",
+  "description": "AgentRouter provider for Pi with live catalog discovery and WAF recovery.",
   "type": "module",
   "keywords": [
     "pi-package",
