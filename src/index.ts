@@ -20,7 +20,7 @@ import {
   blueprintFor,
 } from "./catalog/blueprints.ts";
 import { probeLiveModels } from "./catalog/probe.ts";
-import { estimateSessionSavingsUsd, pct, usd } from "./commands/api.ts";
+import { estimateSessionSavingsUsd, pct, tokens, usd } from "./commands/api.ts";
 import { registerAgentRouterCommands } from "./commands/index.ts";
 import {
   applyCachePolicy,
@@ -80,6 +80,31 @@ export {
   type SessionCacheStats,
 };
 
+function compactTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return tokens(value);
+}
+
+function formatCacheStatusLine(
+  theme: { fg?: (color: string, text: string) => string } | undefined,
+  mode: CacheMode,
+  hitRate: number,
+  cacheReadTokens: number,
+  savedUsd: number,
+): string {
+  const fg = theme?.fg ? (color: string, text: string) => theme.fg!(color, text) : (_c: string, text: string) => text;
+  const rateColor = hitRate >= 70 ? "success" : hitRate > 0 ? "warning" : "muted";
+  const parts = [
+    `${fg("accent", "◆")} ${fg("muted", "cache")}`,
+    fg("text", mode),
+    `${fg(rateColor, pct(hitRate))} ${fg("dim", `(${compactTokens(cacheReadTokens)} read)`)}`,
+  ];
+  if (savedUsd > 0) {
+    parts.push(fg("success", `${usd(savedUsd)} saved`));
+  }
+  return parts.join(fg("dim", " · "));
+}
 const AZURE_RESOURCE_RE = /different Azure OpenAI resource/i;
 const MAX_AZURE_FAILOVER_RETRIES = 2;
 let azureFailoverRetries = 0;
@@ -178,8 +203,15 @@ export default function (pi: ExtensionAPI) {
           const stats = getSessionCacheStats();
           const hitRate = computeCacheHitRate(stats.cacheReadTokens, stats.inputTokens);
           const savedUsd = estimateSessionSavingsUsd(stats);
-          const savedPart = savedUsd > 0 ? ` · ${usd(savedUsd)} saved` : "";
-          ctx.ui.setStatus("agentrouter-cache", `⚡ Cache ${pct(hitRate)}${savedPart}`);
+          const cache = getCacheConfig();
+          const line = formatCacheStatusLine(
+            ctx.ui.theme as { fg?: (color: string, text: string) => string } | undefined,
+            cache.mode,
+            hitRate,
+            stats.cacheReadTokens,
+            savedUsd,
+          );
+          ctx.ui.setStatus("agentrouter-cache", line);
         }
       }
     }

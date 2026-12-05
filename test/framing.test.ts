@@ -743,7 +743,7 @@ assert.equal(
   assert.equal(stats.cacheWriteTokens, 100);
   assert.equal(stats.byModel["deepseek-v4.1-flash"]?.hits, 1);
   assert.equal(stats.byModel["gpt-6.2-sol"]?.hits, 0);
-  assert.ok(statusUpdates.some(([k, v]) => k === "agentrouter-cache" && v?.includes("Cache")), "live footer status updated");
+  assert.ok(statusUpdates.some(([k, v]) => k === "agentrouter-cache" && v?.includes("◆ cache ·")), "live footer status updated");
 
   const prices = new Map([
     ["gpt-6.2-sol", { inputPerMillion: 2, outputPerMillion: 10 }],
