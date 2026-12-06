@@ -54,8 +54,10 @@ export function isTranslatedNow(fp: string): boolean {
 
 export function resetTranslationState(): void {
   translatedTurns.clear();
+  translatedNow = new Set<string>();
   translatePending = false;
   translateTried = false;
+  lastPromptFingerprint = "";
 }
 
 export function wasTranslateTried(): boolean {

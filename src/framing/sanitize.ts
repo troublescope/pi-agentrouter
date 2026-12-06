@@ -6,7 +6,6 @@ import { isTranslatedNow, resetTranslationState } from "./translate.ts";
  * and lone surrogate characters that frequently trigger WAF / moderation blocks.
  */
 function cleanContent(text: string): string {
-  if (typeof text !== "string") return text;
   return text
     // Strip ANSI escape codes
     .replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, "")
@@ -161,6 +160,21 @@ let wafNotified = false;
 export function resetWafNotification(): void {
   wafNotified = false;
   isSensitiveBlock = false;
+}
+
+/**
+ * Drops every piece of per-session recovery state. Called on `session_start` so a
+ * `/new` or session switch never inherits stale poison/translation bookkeeping
+ * from the previous session in the same process.
+ */
+export function resetSessionState(): void {
+  redactSet.clear();
+  escalatePending = false;
+  isSensitiveBlock = false;
+  exhausted = false;
+  sessionAnchor = null;
+  wafNotified = false;
+  resetTranslationState();
 }
 
 export function markWafEscalation(errorMessage: string): void {

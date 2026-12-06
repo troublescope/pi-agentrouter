@@ -142,7 +142,7 @@ function writePricingCache(prices: Map<string, PricingEntry>): void {
   try {
     mkdirSync(AGENTROUTER_DIR, { recursive: true });
     const cache: PricingCache = { fetchedAt: Date.now(), prices: Object.fromEntries(prices) };
-    writeFileSync(PRICING_CACHE_FILE, JSON.stringify(cache, null, 2));
+    writeFileSync(PRICING_CACHE_FILE, JSON.stringify(cache, null, 2), { mode: 0o600 });
   } catch {
     // The snapshot is a convenience; a failed write must not break a command.
   }

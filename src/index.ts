@@ -33,6 +33,7 @@ import {
   patchAgentRouterPayload,
   resetWafNotification,
   retryableMessage,
+  resetSessionState,
   sanitizeInPlace,
   stripResponseItemIds,
 } from "./framing/sanitize.ts";
@@ -48,20 +49,22 @@ import {
 export { MODEL_BLUEPRINTS, blueprintFor, stripResponseItemIds };
 
 export default function (pi: ExtensionAPI) {
+  // Static snapshot, served until pi's first refreshModels phase replaces it.
+  const staticModels = () => STATIC_MODEL_IDS.map(blueprintFor);
+
   pi.registerProvider("agentrouter", {
     baseUrl: "https://agentrouter.org/v1",
     apiKey: "$AGENTROUTER_API_KEY",
     api: "openai-completions",
     headers: { ...AGENTROUTER_CLIENT_HEADERS },
-    // Served until pi's first refreshModels phase replaces it with the live catalog.
-    models: STATIC_MODEL_IDS.map(blueprintFor),
+    models: staticModels(),
     refreshModels: async (context) => {
       const credential = context.credential;
       const apiKey =
         credential?.type === "api_key" && credential.key
           ? credential.key
           : process.env.AGENTROUTER_API_KEY;
-      if (!context.allowNetwork || !apiKey) return STATIC_MODEL_IDS.map(blueprintFor);
+      if (!context.allowNetwork || !apiKey) return staticModels();
       return probeLiveModels(apiKey, context.signal);
     },
   });
@@ -84,17 +87,31 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Prune broken error messages from context so failed turns don't pollute future turns
+  // Prune failed error turns from context so they don't pollute future turns.
+  // Keep any error turn that still carries usable content; only empty or
+  // WAF-blocked turns are dropped, so a benign transient error does not erase
+  // assistant history.
   pi.on("context", (event, ctx) => {
     const provider = ctx.model?.provider;
     if (provider && !provider.toLowerCase().includes("agentrouter")) return;
     const filtered = event.messages.filter((m) => {
-      if (m.role === "assistant" && m.stopReason === "error") return false;
-      return true;
+      const rec = m as Record<string, unknown>;
+      if (rec.role !== "assistant" || rec.stopReason !== "error") return true;
+      const wafBlocked = typeof rec.errorMessage === "string" && WAF_BLOCK_RE.test(rec.errorMessage);
+      const hasContent = Array.isArray(rec.content)
+        ? rec.content.length > 0
+        : typeof rec.content === "string" && rec.content.trim().length > 0;
+      return !wafBlocked && hasContent;
     });
     if (filtered.length !== event.messages.length) {
       return { messages: filtered };
     }
+  });
+
+  // Reset all per-session recovery/translation bookkeeping when a session starts,
+  // so a /new or session switch never inherits stale state from the previous one.
+  pi.on("session_start", () => {
+    resetSessionState();
   });
 
   // Clone message trees, including nested tool calls, before sanitizing/redacting.
